@@ -351,5 +351,71 @@ class TestGroupedInnerEnhancement(unittest.TestCase):
                 )
 
 
+class TestGroupedInnerNesting(unittest.TestCase):
+    """Issue #9: with grouped inners, every shape is cut before the shapes that contain it."""
+
+    @staticmethod
+    def square(x0, y0, x1, y1, name):
+        g = CutGroup(parent=None, closed=True)
+        g.extend(
+            [
+                LineCut(Point(x0, y0), Point(x1, y0)),
+                LineCut(Point(x1, y0), Point(x1, y1)),
+                LineCut(Point(x1, y1), Point(x0, y1)),
+                LineCut(Point(x0, y1), Point(x0, y0)),
+            ]
+        )
+        for cut in g:
+            cut.parent = g
+            cut.name = name
+        # Like cutgroups made from paths (nutils.path_to_cutobjects): containment is tested on the path.
+        from meerk40t.core.geomstr import Geomstr
+        from meerk40t.svgelements import Path
+
+        g.path = Path(f"M{x0},{y0} L{x1},{y0} L{x1},{y1} L{x0},{y1} Z")
+        g._geometry = Geomstr.svg(g.path.d())
+        return g
+
+    def order_for(self, names, extra=()):
+        from itertools import chain
+
+        from meerk40t.core.cutplan import inner_first_ident, short_travel_cutcode
+
+        shapes = {
+            "L": (0, 0, 300, 300),
+            "M": (50, 50, 250, 250),
+            "S": (100, 100, 200, 200),
+            "far": (1000, 1000, 1100, 1100),
+        }
+        context = CutCode()
+        for name in chain(names, extra):
+            context.append(self.square(*shapes[name], name))
+        context = inner_first_ident(context)
+        ordered = short_travel_cutcode(context, grouped_inner=True)
+        return [cut.name for cut in ordered.flat()]
+
+    def assert_inner_first(self, order):
+        last = {n: max(i for i, x in enumerate(order) if x == n) for n in set(order)}
+        first = {n: min(i for i, x in enumerate(order) if x == n) for n in set(order)}
+        self.assertLess(last["S"], first["M"], order)
+        self.assertLess(last["M"], first["L"], order)
+
+    def test_three_nested_squares_every_input_order(self):
+        from itertools import permutations
+
+        for names in permutations(["L", "M", "S"]):
+            with self.subTest(names=names):
+                order = self.order_for(names)
+                self.assertEqual(len(order), 12)
+                self.assert_inner_first(order)
+
+    def test_nested_squares_with_a_separate_shape(self):
+        for names in (["M", "far", "L", "S"], ["S", "L", "far", "M"]):
+            with self.subTest(names=names):
+                order = self.order_for(names)
+                self.assertEqual(len(order), 16)
+                self.assert_inner_first([n for n in order if n != "far"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -3036,65 +3036,58 @@ def process_piece_with_inner_first(
     if not piece_groups:
         return []
 
-    # Separate groups within this piece into inner and outer
-    inner_groups = [g for g in piece_groups if hasattr(g, "inside") and g.inside]
-    outer_groups = [g for g in piece_groups if hasattr(g, "contains") and g.contains]
-    other_groups = [
-        g for g in piece_groups if g not in inner_groups and g not in outer_groups
-    ]
+    # Order by containment depth inside this piece, deepest first: a group is only cut after every group it
+    # contains (which is always deeper), and travel is optimized within each depth level.
+    levels = {}
+    in_piece = {id(g) for g in piece_groups}
+    depth_cache = {}
+    for group in piece_groups:
+        depth = _containment_depth(group, in_piece, depth_cache)
+        levels.setdefault(depth, []).append(group)
 
     piece_cuts = []
     curr_x, curr_y = start_position
 
-    if channel and (inner_groups or outer_groups):
-        channel(
-            f"  Piece has {len(inner_groups)} inner, {len(outer_groups)} outer, {len(other_groups)} other groups"
-        )
+    if channel and len(levels) > 1:
+        channel(f"  Piece has {len(piece_groups)} groups in {len(levels)} nesting levels")
 
-    # Phase 1: Process inner groups within this piece first
-    if inner_groups:
-        inner_cuts = []
-        for group in inner_groups:
+    for depth in sorted(levels, reverse=True):
+        level_cuts = []
+        for group in levels[depth]:
             for cut in group.candidate(complete_path=complete_path, grouped_inner=True):
                 if cut.burns_done < cut.passes:
-                    inner_cuts.append(cut)
-
-        if inner_cuts:
-            # Travel optimize within inner cuts of this piece
-            inner_optimized = _simple_greedy_selection(inner_cuts, (curr_x, curr_y))
-            piece_cuts.extend(inner_optimized)
-            if inner_optimized:
-                curr_x, curr_y = inner_optimized[-1].end
-
-    # Phase 2: Process outer groups within this piece
-    if outer_groups:
-        outer_cuts = []
-        for group in outer_groups:
-            for cut in group.candidate(complete_path=complete_path, grouped_inner=True):
-                if cut.burns_done < cut.passes:
-                    outer_cuts.append(cut)
-
-        if outer_cuts:
-            # Travel optimize within outer cuts of this piece
-            outer_optimized = _simple_greedy_selection(outer_cuts, (curr_x, curr_y))
-            piece_cuts.extend(outer_optimized)
-            if outer_optimized:
-                curr_x, curr_y = outer_optimized[-1].end
-
-    # Phase 3: Process other groups within this piece
-    if other_groups:
-        other_cuts = []
-        for group in other_groups:
-            for cut in group.candidate(complete_path=complete_path, grouped_inner=True):
-                if cut.burns_done < cut.passes:
-                    other_cuts.append(cut)
-
-        if other_cuts:
-            # Travel optimize within other cuts of this piece
-            other_optimized = _simple_greedy_selection(other_cuts, (curr_x, curr_y))
-            piece_cuts.extend(other_optimized)
+                    level_cuts.append(cut)
+        if not level_cuts:
+            continue
+        optimized = _simple_greedy_selection(level_cuts, (curr_x, curr_y))
+        piece_cuts.extend(optimized)
+        if optimized:
+            curr_x, curr_y = optimized[-1].end
 
     return piece_cuts
+
+
+def _as_group_list(value):
+    """CutObject.inside / .contains: None, one group, or a list of groups."""
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)) and not isinstance(value, CutGroup):
+        return list(value)
+    return [value]
+
+
+def _containment_depth(group, in_set, cache):
+    """Number of nesting levels above group, counting only containers whose id is in in_set."""
+    key = id(group)
+    if key in cache:
+        return cache[key]
+    cache[key] = 0  # guards against cycles in malformed data
+    depth = 0
+    for outer in _as_group_list(getattr(group, "inside", None)):
+        if id(outer) in in_set and outer is not group:
+            depth = max(depth, 1 + _containment_depth(outer, in_set, cache))
+    cache[key] = depth
+    return depth
 
 
 def _group_aware_selection(context, all_candidates, complete_path, channel):
@@ -3174,34 +3167,39 @@ def _group_aware_selection(context, all_candidates, complete_path, channel):
     pieces = []  # List of pieces, each piece contains related inner+outer groups
     processed_groups = set()
 
-    # Strategy: For each outer group, create a piece containing it and all its inner groups
-    outer_groups = [
-        g for g in candidate_groups if hasattr(g, "contains") and g.contains
+    # Strategy: a piece is a top-level group (not inside any other candidate group) together with every group
+    # nested in it at any depth. Building pieces from every outer group in list order let a middle group claim
+    # its inner groups and leave its own container as a separate piece, cut first if it happened to be closer.
+    candidate_ids = {id(g) for g in candidate_groups}
+    depth_cache = {}
+
+    def descendants(group):
+        found = []
+        stack = list(_as_group_list(getattr(group, "contains", None)))
+        while stack:
+            inner = stack.pop()
+            if id(inner) not in candidate_ids or id(inner) in processed_groups:
+                continue
+            processed_groups.add(id(inner))
+            found.append(inner)
+            stack.extend(_as_group_list(getattr(inner, "contains", None)))
+        return found
+
+    top_level = [
+        g
+        for g in candidate_groups
+        if _as_group_list(getattr(g, "contains", None))
+        and _containment_depth(g, candidate_ids, depth_cache) == 0
     ]
 
-    for outer_group in outer_groups:
+    for outer_group in top_level:
         if id(outer_group) in processed_groups:
             continue
-
-        # Create a piece with this outer group and all its contained inner groups
-        piece_groups = [outer_group]
         processed_groups.add(id(outer_group))
-
-        if outer_group.contains:
-            for inner_group in outer_group.contains:
-                if id(inner_group) not in processed_groups:
-                    piece_groups.append(inner_group)
-                    processed_groups.add(id(inner_group))
-
+        piece_groups = [outer_group] + descendants(outer_group)
         pieces.append(piece_groups)
         if channel:
-            inner_count = len(
-                [g for g in piece_groups if hasattr(g, "inside") and g.inside]
-            )
-            outer_count = len(
-                [g for g in piece_groups if hasattr(g, "contains") and g.contains]
-            )
-            channel(f"Created piece: {inner_count} inner + {outer_count} outer groups")
+            channel(f"Created piece: 1 outer group with {len(piece_groups) - 1} nested groups")
 
     # Add remaining groups as individual pieces
     remaining_groups = [g for g in candidate_groups if id(g) not in processed_groups]
