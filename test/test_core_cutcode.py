@@ -35,6 +35,23 @@ class TestCutcode(unittest.TestCase):
             path, "M 0,0 L 100,100 L 0,0 M 50,-50 L 100,-100 M 0,0 Q 100,100 200,0"
         )
 
+    def test_laserjob_estimate_counts_every_cutcode_issue_11(self):
+        """Issue #11: a LaserJob's estimate adds up all its CutCode items, not just the last one."""
+        from meerk40t.core.laserjob import LaserJob
+
+        def cutcode(length):
+            c = CutCode()
+            c.append(LineCut(Point(0, 0), Point(length, 0), settings={"speed": 10.0}))
+            return c
+
+        def estimate(c):
+            return c.provide_statistics()[-1]["time_at_end_of_burn"]
+
+        single_a, single_b = estimate(cutcode(1000)), estimate(cutcode(3000))
+        self.assertGreater(single_a, 0)
+        job = LaserJob("estimate", [cutcode(1000), cutcode(3000)], driver=None)
+        self.assertAlmostEqual(job.estimate_time(), single_a + single_b)
+
     def test_cutcode_cut(self):
         """
         Convert a Cut operation into Cutcode and back.

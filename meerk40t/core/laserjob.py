@@ -40,7 +40,8 @@ class LaserJob:
             if isinstance(item, CutCode):
                 stats = item.provide_statistics()
                 final_values = stats[-1]
-                self._estimate = final_values["time_at_end_of_burn"]
+                # Each CutCode starts its statistics at 0: add them up.
+                self._estimate += final_values["time_at_end_of_burn"]
         self.outline = outline
 
     def __str__(self):
