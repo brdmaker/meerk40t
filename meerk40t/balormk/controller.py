@@ -238,9 +238,12 @@ class GalvoController:
         light_speed=None,
         dark_speed=None,
         force_mock=False,
+        connection_factory=None,
     ):
         self.service = service
         self.force_mock = force_mock
+        # Optional callable (usb_log, service) -> connection object, used instead of USB or mock.
+        self.connection_factory = connection_factory
         self.is_shutdown = False  # Shutdown finished.
 
         self.usb_log = service.channel(
@@ -367,7 +370,18 @@ class GalvoController:
                 "LMC was unreachable. Explicit connect required."
             )
         if self.connection is None:
-            if self.service.setting(bool, "mock", False) or self.force_mock:
+            if self.connection_factory is not None:
+                self.connection = self.connection_factory(self.usb_log, self.service)
+            elif self.service.setting(bool, "lmc_simulator", False):
+                from meerk40t.balormk.simulator import GalvoSimulator
+
+                self.connection = GalvoSimulator(
+                    source=self.service.source,
+                    lens_size_mm=self._lens_size_mm(),
+                    power_invert=bool(getattr(self.service, "power_invert", False)),
+                    channel=self.usb_log,
+                )
+            elif self.service.setting(bool, "mock", False) or self.force_mock:
                 self.connection = MockConnection(self.usb_log, device=self.service)
                 name = self.service.safe_label
                 self.connection.send = self.service.channel(f"{name}/send")
@@ -417,6 +431,14 @@ class GalvoController:
                 continue
         self._is_opening = False
         self._abort_open = False
+
+    def _lens_size_mm(self):
+        from meerk40t.core.units import Length
+
+        try:
+            return Length(self.service.lens_size).mm
+        except (AttributeError, ValueError, TypeError):
+            return 110.0
 
     def send(self, data, read=True):
         ERR = (-1, -1, -1, -1)  # Error return value

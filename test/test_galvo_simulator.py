@@ -1,0 +1,319 @@
+"""
+Tests for the simulated LMC board (meerk40t/balormk/simulator.py).
+
+The first group drives the simulator with raw packets and checks the board model itself. The second group runs
+MeerK40t's real galvo driver and controller against it and checks the burn log.
+"""
+
+import struct
+import unittest
+
+from meerk40t.balormk import controller as c
+from meerk40t.balormk.simulator import (
+    LIST_PAUSED,
+    LIST_RUNNING,
+    STATUS_BUSY,
+    STATUS_READY,
+    GalvoSimulator,
+)
+from test import bootstrap
+
+
+def single(cmd, v1=0, v2=0, v3=0, v4=0, v5=0):
+    return struct.pack("<6H", cmd, v1, v2, v3, v4, v5)
+
+
+def packet(*commands):
+    """Build a 0xC00 list packet, padded with listEndOfList like GalvoController does."""
+    data = bytearray(c.empty)
+    for i, cmd in enumerate(commands):
+        data[i * 12 : i * 12 + 12] = struct.pack(
+            "<6H", *(list(cmd) + [0] * (6 - len(cmd)))
+        )
+    return bytes(data)
+
+
+def words(sim, cmd, *args):
+    sim.write(0, single(cmd, *args))
+    return struct.unpack("<4H", sim.read(0))
+
+
+def open_sim(**kwargs):
+    sim = GalvoSimulator(**kwargs)
+    sim.open(0)
+    return sim
+
+
+SQUARE = (
+    (c.listMarkSpeed, 100),
+    (c.listJumpSpeed, 1000),
+    (c.listMarkCurrent, 0x800),
+    (c.listJumpTo, 1000, 1000),
+    (c.listMarkTo, 2000, 1000),
+    (c.listMarkTo, 2000, 2000),
+    (c.listMarkTo, 1000, 2000),
+    (c.listMarkTo, 1000, 1000),
+)
+
+
+class TestGalvoSimulatorBoard(unittest.TestCase):
+    def test_rejects_bad_packet_length(self):
+        sim = open_sim()
+        with self.assertRaises(ValueError):
+            sim.write(0, b"\x00" * 13)
+
+    def test_closed_board_raises_connection_error(self):
+        sim = GalvoSimulator()
+        with self.assertRaises(ConnectionError):
+            sim.write(0, single(c.GetVersion))
+
+    def test_status_and_identity_replies(self):
+        sim = open_sim(serial=b"SIM12345", version=(7, 8))
+        sim.write(0, single(c.GetSerialNo))
+        self.assertEqual(sim.read(0), b"SIM12345")
+        w = words(sim, c.GetVersion)
+        self.assertEqual((w[0], w[1]), (7, 8))
+        self.assertTrue(w[3] & STATUS_READY)
+        self.assertFalse(w[3] & STATUS_BUSY)
+        sim.input_ports = 0x8001
+        self.assertEqual(words(sim, c.ReadPort)[1], 0x8001)
+
+    def test_lists_wait_for_execute(self):
+        sim = open_sim()
+        sim.write(0, packet(*SQUARE))
+        self.assertEqual(sim.burns, [])
+        self.assertEqual(words(sim, c.GetListStatus)[3], 0)
+        words(sim, c.ExecuteList)
+        self.assertEqual(len(sim.marks()), 4)
+        self.assertTrue(words(sim, c.GetListStatus)[3] & LIST_RUNNING)
+        # Further lists run as they arrive while executing.
+        sim.write(0, packet((c.listMarkTo, 3000, 3000)))
+        self.assertEqual(len(sim.marks()), 5)
+        self.assertEqual(words(sim, c.GetPositionXY)[1:3], (3000, 3000))
+
+    def test_stop_list_holds_and_restart_resumes(self):
+        sim = open_sim()
+        words(sim, c.ExecuteList)
+        words(sim, c.StopList)
+        self.assertTrue(words(sim, c.GetListStatus)[3] & LIST_PAUSED)
+        sim.write(0, packet(*SQUARE))
+        self.assertEqual(sim.marks(), [])
+        words(sim, c.RestartList)
+        self.assertEqual(len(sim.marks()), 4)
+
+    def test_stop_execute_drops_pending_lists(self):
+        sim = open_sim()
+        sim.write(0, packet(*SQUARE))
+        words(sim, c.StopExecute)
+        words(sim, c.ExecuteList)
+        self.assertEqual(sim.marks(), [])
+
+    def test_timing_of_marks_jumps_and_delays(self):
+        sim = open_sim()
+        sim.write(
+            0,
+            packet(
+                (c.listJumpSpeed, 1000),
+                (c.listMarkSpeed, 100),
+                (c.listMarkCurrent, 0xFFF),
+                (c.listLaserOnDelay, 50),
+                (c.listLaserOffDelay, 20),
+                (
+                    c.listJumpTo,
+                    0x8000 + 1000,
+                    0x8000,
+                ),  # 1000 units at 1000/ms = 1000 us
+                (
+                    c.listMarkTo,
+                    0x8000 + 2000,
+                    0x8000,
+                ),  # 1000 units at 100/ms = 10000 us
+                (c.listDelayTime, 30),  # 300 us
+                (c.listLaserOnPoint, 500),  # 5000 us dwell
+            ),
+        )
+        words(sim, c.ExecuteList)
+        jump, mark, dwell = sim.burns
+        self.assertAlmostEqual(jump.duration, 1000.0)
+        self.assertFalse(jump.laser)
+        self.assertAlmostEqual(mark.t0, 1000.0 + 50.0)
+        self.assertAlmostEqual(mark.duration, 10000.0)
+        self.assertAlmostEqual(dwell.t0, mark.t1 + 20.0 + 300.0)
+        self.assertAlmostEqual(dwell.duration, 5000.0)
+        self.assertAlmostEqual(dwell.power, 100.0)
+
+    def test_fiber_power_and_frequency(self):
+        sim = open_sim(source="fiber")
+        sim.write(
+            0,
+            packet(
+                (c.listQSwitchPeriod, 1000),
+                (c.listMarkCurrent, 0x800),
+                *SQUARE[:2],
+                SQUARE[3],
+                SQUARE[4],
+            ),
+        )
+        words(sim, c.ExecuteList)
+        mark = sim.marks()[0]
+        self.assertAlmostEqual(mark.frequency, 20.0)
+        self.assertAlmostEqual(mark.power, 0x800 * 100.0 / 0xFFF)
+
+    def test_co2_power_follows_frequency(self):
+        """CO2 power is a ratio of the frequency: the same ratio at twice the frequency is twice the power."""
+        sim = open_sim(source="co2")
+        sim.write(
+            0,
+            packet(
+                (c.listMarkSpeed, 100),
+                (c.listMarkFreq, 500),  # 10000 / 500 = 20 kHz
+                (c.listMarkPowerRatio, 500),  # 200 * 50% / 20 kHz
+                (c.listMarkTo, 1000, 1000),
+                (c.listMarkFreq, 250),  # 40 kHz, ratio unchanged
+                (c.listMarkTo, 2000, 2000),
+            ),
+        )
+        words(sim, c.ExecuteList)
+        first, second = sim.marks()
+        self.assertAlmostEqual(first.power, 50.0)
+        self.assertAlmostEqual(second.power, 100.0)
+        self.assertEqual([v.rule for v in sim.check(max_power=50)], ["power-limit"])
+
+    def test_uv_power_invert(self):
+        sim = open_sim(source="uv", power_invert=True)
+        sim.write(
+            0,
+            packet(
+                (c.listMarkSpeed, 100),
+                (c.listMarkFreq, 500),
+                (c.listMarkPowerRatio, 300),
+                (c.listMarkTo, 10, 10),
+            ),
+        )
+        words(sim, c.ExecuteList)
+        self.assertAlmostEqual(sim.marks()[0].power, 100.0 - 30.0)
+
+    def test_check_flags_unset_power_speed_repeats_region_unknown(self):
+        sim = open_sim()
+        sim.write(
+            0,
+            packet(
+                (c.listMarkTo, 100, 100),  # no speed, no power
+                (c.listMarkSpeed, 100),
+                (c.listMarkCurrent, 0x400),
+                (c.listMarkTo, 200, 100),
+                (c.listMarkTo, 100, 100),  # same segment back again
+                (0x80FE, 1, 2),  # not a known list command
+            ),
+        )
+        words(sim, c.ExecuteList)
+        rules = sorted({v.rule for v in sim.check(region=(150, 0, 0xFFFF, 0xFFFF))})
+        self.assertEqual(
+            rules,
+            [
+                "outside-region",
+                "power-unset",
+                "repeat-burn",
+                "speed-unset",
+                "unknown-command",
+            ],
+        )
+        self.assertNotIn("repeat-burn", {v.rule for v in sim.check(allow_repeats=True)})
+
+    def test_correction_table_and_settings(self):
+        sim = open_sim()
+        words(sim, c.WriteCorTable, 1)
+        sim.write(0, single(c.WriteCorLine, 5, 6, 0))
+        sim.write(0, single(c.WriteCorLine, 7, 8, 1))
+        words(sim, c.SetFpkParam2, 1, 2, 3, 4)
+        words(sim, c.WritePort, 0x101)
+        self.assertTrue(sim.board.correction_table_enabled)
+        self.assertEqual(sim.board.correction_lines, [(5, 6), (7, 8)])
+        self.assertEqual(sim.board.fpk_param2, (1, 2, 3, 4))
+        self.assertEqual(sim.board.ports, 0x101)
+
+
+class TestGalvoSimulatorWithDriver(unittest.TestCase):
+    def run_driver(self, source="fiber", script=None):
+        """Start a balor device, give its driver a simulator, run script(kernel, driver) and return the simulator."""
+        from meerk40t.balormk.driver import BalorDriver
+
+        kernel = bootstrap.bootstrap()
+        try:
+            kernel.console("service device start -i balor 0\n")
+            service = kernel.device
+            service.source = source
+            sim = GalvoSimulator(source=source)
+            driver = BalorDriver(service, connection_factory=lambda log, dev: sim)
+            script(kernel, driver)
+        finally:
+            kernel()
+        return sim
+
+    def test_connect_initialises_board(self):
+        sim = self.run_driver(
+            script=lambda kernel, driver: driver.connection.connect_if_needed()
+        )
+        self.assertTrue(sim.is_open(0))
+        self.assertIsNotNone(sim.board.laser_mode)
+        self.assertIsNotNone(sim.board.control_mode)
+        self.assertTrue(sim.board.z_enabled)
+
+    def test_rect_cut_burns_a_closed_square(self):
+        from meerk40t.core.laserjob import LaserJob
+
+        def script(kernel, driver):
+            kernel.console("operation* delete\n")
+            kernel.console(
+                "rect 2cm 2cm 1cm 1cm cut -s 15 -p 500 plan copy-selected preprocess validate blob preopt optimize\n"
+            )
+            LaserJob(
+                "sim", list(kernel.planner.default_plan.plan), driver=driver
+            ).execute()
+
+        sim = self.run_driver(script=script)
+        marks = sim.marks()
+        self.assertEqual(len(marks), 4)
+        self.assertEqual((marks[0].x0, marks[0].y0), (marks[-1].x1, marks[-1].y1))
+        for m in marks:
+            self.assertAlmostEqual(m.power, 50.0, delta=0.1)
+        self.assertEqual(sim.check(max_power=50), [])
+
+    def test_simulate_setting_selects_simulator(self):
+        kernel = bootstrap.bootstrap()
+        try:
+            kernel.console("service device start -i balor 0\n")
+            service = kernel.device
+            service.lmc_simulator = True
+            con = service.driver.connection
+            con.connect_if_needed()
+            self.assertIsInstance(con.connection, GalvoSimulator)
+            self.assertEqual(service.location(), "simulator")
+        finally:
+            kernel()
+
+    @unittest.expectedFailure
+    def test_pulse_uses_requested_power_issue_1(self):
+        """Issue #1: pulse with power 200 (20%) must not fire at 100%."""
+        sim = self.run_driver(script=lambda kernel, driver: driver.pulse(50, power=200))
+        self.assertEqual(len(sim.dwells()), 1)
+        self.assertAlmostEqual(sim.dwells()[0].duration, 50000.0)
+        sim.assert_safe(max_power=20)
+
+    @unittest.expectedFailure
+    def test_co2_frequency_change_keeps_power_issue_2(self):
+        """Issue #2: 50% at 20 kHz, then 50% at 40 kHz, must stay at 50%."""
+
+        def script(kernel, driver):
+            con = driver.connection
+            con.program_mode()
+            con.set_settings({"power": 500, "frequency": 20, "speed": 100})
+            con.goto(0x7000, 0x7000)
+            con.mark(0x7400, 0x7000)
+            con.set_settings({"power": 500, "frequency": 40, "speed": 100})
+            con.mark(0x7400, 0x7400)
+            con.rapid_mode()
+
+        sim = self.run_driver(source="co2", script=script)
+        self.assertEqual(len(sim.marks()), 2)
+        sim.assert_safe(max_power=50)

@@ -57,13 +57,15 @@ class BalorDriver:
 
     """
 
-    def __init__(self, service, force_mock=False):
+    def __init__(self, service, force_mock=False, connection_factory=None):
         self.service = service
         self.native_x = 0x8000
         self.native_y = 0x8000
         self.name = str(self.service)
 
-        self.connection = GalvoController(service, force_mock=force_mock)
+        self.connection = GalvoController(
+            service, force_mock=force_mock, connection_factory=connection_factory
+        )
 
         self.service.add_service_delegate(self.connection)
         self.paused = False

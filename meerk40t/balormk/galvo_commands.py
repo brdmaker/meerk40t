@@ -372,6 +372,54 @@ def plugin(service, lifecycle):
     def usb_abort(command, channel, _, **kwargs):
         service.spooler.command("abort_retry", priority=1)
 
+    @service.console_option(
+        "max_power", "m", type=float, help=_("power limit in percent for 'check'")
+    )
+    @service.console_argument(
+        "action", type=str, help=_("on, off, status, check or clear")
+    )
+    @service.console_command(
+        "lmc_sim",
+        help="lmc_sim <on|off|status|check|clear> : "
+        + _("Use the simulated LMC board instead of USB"),
+    )
+    def lmc_sim(command, channel, _, action=None, max_power=None, **kwargs):
+        """
+        lmc_sim on: the next connection uses the simulated LMC board (no hardware).
+        lmc_sim off: back to USB (or mock).
+        lmc_sim status: summary of what the simulated board ran.
+        lmc_sim check: safety checks on the burn log (laser on without power, power above
+        --max_power, the same segment marked twice, unknown commands).
+        lmc_sim clear: forget the burn log.
+        """
+        from meerk40t.balormk.simulator import GalvoSimulator
+
+        if action in ("on", "off"):
+            service.lmc_simulator = action == "on"
+            service.spooler.command("disconnect", priority=1)
+            channel(
+                _("Simulated LMC board: {state}").format(
+                    state=_("on") if service.lmc_simulator else _("off")
+                )
+            )
+            return
+        sim = getattr(service.driver.connection, "connection", None)
+        if not isinstance(sim, GalvoSimulator):
+            channel(_("The simulated LMC board is not connected (use: lmc_sim on)."))
+            return
+        if action == "clear":
+            sim.clear()
+            channel(_("Simulator burn log cleared."))
+        elif action == "check":
+            violations = sim.check(max_power=max_power)
+            if not violations:
+                channel(_("Simulator checks passed."))
+            for v in violations:
+                channel(str(v))
+        else:
+            for line in sim.summary().split("\n"):
+                channel(line)
+
     ########################
     # PROJECT IO COMMANDS
     ########################

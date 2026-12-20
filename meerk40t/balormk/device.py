@@ -290,6 +290,18 @@ class BalorDevice(Service, Status):
                 "priority": "30",
             },
             {
+                "attr": "lmc_simulator",
+                "object": self,
+                "default": False,
+                "type": bool,
+                "label": _("Run simulated LMC board"),
+                "tip": _(
+                    "Connects to a simulated LMC board that runs jobs on a virtual clock and records what would be burned, for testing without hardware."
+                ),
+                "section": "_00_General",
+                "priority": "31",
+            },
+            {
                 "attr": "machine_index",
                 "object": self,
                 "default": 0,
@@ -1195,8 +1207,10 @@ class BalorDevice(Service, Status):
     def location(self):
         """
         Returns the current connection type for the device.
-        If the device is in mock mode, returns 'mock', otherwise returns 'usb'.
+        Returns 'simulator' with the simulated LMC board, 'mock' in mock mode, otherwise 'usb'.
         """
+        if self.lmc_simulator:
+            return "simulator"
         return "mock" if self.mock else "usb"
 
     def get_operation_defaults(self, op_type: str) -> dict:

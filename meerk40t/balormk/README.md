@@ -38,7 +38,8 @@ The BalorMK module provides comprehensive support for JCZ Technologies galvo las
 - **`balor_params.py`** - Hardware parameter definitions and calibration data
 - **`galvo_commands.py`** - LMC command structure definitions
 - **`usb_connection.py`** - USB communication layer using pyusb
-- **`mock_connection.py`** - Simulation interface for testing
+- **`mock_connection.py`** - Mock interface that prints the packets it receives
+- **`simulator.py`** - Simulated LMC board that runs jobs and records a burn log (see below)
 - **`livelightjob.py`** - Real-time light operations and preview
 - **`clone_loader.py`** - Device configuration loading utilities
 
@@ -166,6 +167,46 @@ driver.process_cutcode(cutcode_list)
 
 # Execute marking job
 controller.execute_job(job_data)
+```
+
+## Simulated LMC Board
+
+`simulator.py` holds `GalvoSimulator`, a stand-in for the LMC board with the same connection interface as
+`usb_connection.py`, so the real driver and controller run against it unchanged. It keeps the board state the
+controller sets, buffers command lists and runs them when the controller asks (ExecuteList, StopList, RestartList,
+StopExecute, ResetList), and runs each list on a virtual clock. The result is a burn log: one `Burn` per jump, mark
+or dwell, with start and end times (virtual microseconds), positions (galvo units), laser state, effective power
+and frequency.
+
+Lists run instantly in wall time. Command meanings follow the encodings in `controller.py`, which come from
+reverse engineering; commands the simulator does not model are recorded as unknown, not guessed. It checks what
+MeerK40t sends, not how material burns.
+
+From the console:
+
+```
+lmc_sim on              # next connection uses the simulated board (setting: lmc_simulator)
+lmc_sim status          # lists, jumps, marks, dwells, burn time, max power
+lmc_sim check -m 50     # safety checks, with a 50% power limit
+lmc_sim clear           # forget the burn log
+lmc_sim off             # back to USB
+```
+
+`check()` reports:
+- `power-unset`: the laser emits with no power set;
+- `speed-unset`: a mark with no mark speed;
+- `power-limit`: power above `max_power`;
+- `repeat-burn`: the same segment marked twice, unless `allow_repeats`;
+- `outside-region`: a mark leaving `region`;
+- `unknown-command`: a command the simulator does not model.
+
+In tests, pass a simulator to the driver and read its log (see `test/test_galvo_simulator.py`):
+
+```python
+sim = GalvoSimulator(source="fiber")
+driver = BalorDriver(service, connection_factory=lambda log, dev: sim)
+driver.pulse(50, power=200)
+sim.assert_safe(max_power=20)
 ```
 
 ## GUI Integration
