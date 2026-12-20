@@ -2462,7 +2462,7 @@ class Elemental(Service):
                 if self._emphasized_cache is None:
                     with self.node_lock:
                         if self._elems_cache is None:
-                            self._elems_cache = list(self.flat(types=elem_nodes))
+                            self._elems_cache = list(self._flat_elements(types=elem_nodes))
                         self._emphasized_cache = [e for e in self._elems_cache if e.emphasized]
                 yield from self._emphasized_cache
                 return
@@ -2472,7 +2472,7 @@ class Elemental(Service):
                 if self._selected_cache is None:
                     with self.node_lock:
                         if self._elems_cache is None:
-                            self._elems_cache = list(self.flat(types=elem_nodes))
+                            self._elems_cache = list(self._flat_elements(types=elem_nodes))
                         self._selected_cache = [e for e in self._elems_cache if e.selected]
                 yield from self._selected_cache
                 return
@@ -2482,7 +2482,7 @@ class Elemental(Service):
                 if self._targeted_cache is None:
                     with self.node_lock:
                         if self._elems_cache is None:
-                            self._elems_cache = list(self.flat(types=elem_nodes))
+                            self._elems_cache = list(self._flat_elements(types=elem_nodes))
                         self._targeted_cache = [e for e in self._elems_cache if e.targeted]
                 yield from self._targeted_cache
                 return
@@ -2522,8 +2522,8 @@ class Elemental(Service):
         if cacheable and not kwargs:
             if self._elems_cache is None:
                 with self.node_lock:
-                    # Use Elemental.flat() here so the elements-level flat_tracker is incremented
-                    self._elems_cache = list(self.flat(types=elem_nodes))
+                    # _flat_elements() increments the elements-level flat_tracker like Elemental.flat()
+                    self._elems_cache = list(self._flat_elements(types=elem_nodes))
             for e in self._elems_cache:
                 yield e
             return
@@ -2533,7 +2533,17 @@ class Elemental(Service):
         if "types" in kwargs:
             yield from elements.flat(**kwargs)
         else:
-            yield from self.flat(types=elem_nodes, **kwargs)
+            yield from self._flat_elements(types=elem_nodes, **kwargs)
+
+    def _flat_elements(self, **kwargs):
+        """
+        Nodes of the element branch only (not regmarks or operations), counted by flat_tracker like flat().
+        """
+        try:
+            self.flat_tracker.inc()
+        except Exception:
+            pass
+        yield from self.elem_branch.flat(**kwargs)
 
     # Cache invalidation helpers and root notification handlers
     def _is_in_branch(self, node, branch):

@@ -103,5 +103,31 @@ class TestElementsCache(unittest.TestCase):
         self.assertEqual(self.elements.flat_tracker.get(), 0)
 
 
+    def test_elems_excludes_regmarks_issue_10(self):
+        """Issue #10: elems() covers the element branch only; regmarks must not be classified into operations."""
+        self.elements.clear_elements(fast=True)
+        for node in list(self.elements.reg_branch.children):
+            node.remove_node()
+        self.elements._invalidate_elems_cache()
+        rect = self.elements.elem_branch.add(
+            type="elem rect", x=0, y=0, width=1000, height=1000
+        )
+        mark = self.elements.reg_branch.add(
+            type="elem rect", x=0, y=0, width=500, height=500
+        )
+        rect.emphasized = True
+        mark.emphasized = True
+        for kwargs in ({}, {"emphasized": True}, {"selected": False}, {"depth": 2}):
+            with self.subTest(kwargs=kwargs):
+                found = list(self.elements.elems(**kwargs))
+                self.assertNotIn(mark, found)
+        self.assertIn(rect, list(self.elements.elems()))
+        self.elements.clear_operations(fast=True)
+        self.elements.classify(list(self.elements.elems()))
+        for op in self.elements.ops():
+            for ref in op.children:
+                self.assertIsNot(getattr(ref, "node", None), mark)
+
+
 if __name__ == "__main__":
     unittest.main()
