@@ -888,7 +888,7 @@ class GalvoController:
         fpk2_p1 = self.service.fpk2_p1
         fpk2_p2 = self.service.fpk2_p2
         fpk2_p3 = self.service.fpk2_p3
-        fpk2_p4 = self.service.fpk2_p3
+        fpk2_p4 = self.service.fpk2_p4
         fly_res_p1 = self.service.fly_res_p1
         fly_res_p2 = self.service.fly_res_p2
         fly_res_p3 = self.service.fly_res_p3

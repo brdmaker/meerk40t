@@ -259,6 +259,22 @@ class TestGalvoSimulatorWithDriver(unittest.TestCase):
         self.assertIsNotNone(sim.board.control_mode)
         self.assertTrue(sim.board.z_enabled)
 
+    def test_fpk2_parameters_reach_board_issue_4(self):
+        """Issue #4: all four First Pulse Killer 2 parameters are sent, p4 from fpk2_p4."""
+
+        def script(kernel, driver):
+            service = driver.service
+            service.fpk2_p1, service.fpk2_p2, service.fpk2_p3, service.fpk2_p4 = (
+                11,
+                22,
+                33,
+                44,
+            )
+            driver.connection.connect_if_needed()
+
+        sim = self.run_driver(script=script)
+        self.assertEqual(sim.board.fpk_param2, (11, 22, 33, 44))
+
     def test_rect_cut_burns_a_closed_square(self):
         from meerk40t.core.laserjob import LaserJob
 
