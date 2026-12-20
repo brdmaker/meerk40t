@@ -12,7 +12,10 @@ Unlike MockConnection, which only prints packets and answers reads with random b
   ResetList),
 * executes each list on a virtual clock: jumps and marks at the current speeds, delays, dwells, power and frequency,
 * records a burn log: one Burn per jump, mark or dwell, with times, positions, laser state, power and frequency,
-* checks safety invariants on that log (see GalvoSimulator.check).
+* checks safety invariants on that log (see GalvoSimulator.check),
+* applies the uploaded correction table and an optional lens distortion model (corfile.Distortion), so each Burn
+  also says where it lands on the work surface in mm. With a distortion set, MeerK40t's calibration burn can be
+  "measured" (GalvoSimulator.measure), a correction file generated from it, and the result checked.
 
 Execution is instantaneous in wall time: a list runs as soon as it may run, and status reads report READY and never
 BUSY afterwards. Times in the burn log are virtual microseconds.
@@ -59,6 +62,10 @@ class Burn:
     frequency: Optional[float]  # kHz, None if never set
     ports: int = 0  # output port bits at the time
     list_index: int = 0  # number of the list packet this came from (1-based)
+    # Where the start and end land on the work surface, mm from the field centre, after the board's correction
+    # table and the simulated lens distortion.
+    p0: Tuple[float, float] = (0.0, 0.0)
+    p1: Tuple[float, float] = (0.0, 0.0)
 
     @property
     def duration(self) -> float:
@@ -67,6 +74,11 @@ class Burn:
     @property
     def length(self) -> float:
         return math.hypot(self.x1 - self.x0, self.y1 - self.y0)
+
+    @property
+    def physical_length(self) -> float:
+        """Straight distance in mm between where the start and end land."""
+        return math.hypot(self.p1[0] - self.p0[0], self.p1[1] - self.p0[1])
 
 
 @dataclass
@@ -136,6 +148,8 @@ class GalvoSimulator:
     @param power_invert: UV machines with inverted power (service.power_invert): report 100 - commanded power.
     @param serial: 8-byte serial number reply.
     @param version: (word0, word1) of the GetVersion reply.
+    @param distortion: a corfile.Distortion describing where mirror positions land on the work surface (the
+        simulated lens). None: an ideal lens, lens_size_mm across the field.
     """
 
     def __init__(
@@ -146,6 +160,7 @@ class GalvoSimulator:
         serial=b"meerk40t",
         version=(0x0001, 0x0001),
         channel=None,
+        distortion=None,
     ):
         self.source = source
         self.lens_size_mm = float(lens_size_mm)
@@ -153,6 +168,8 @@ class GalvoSimulator:
         self.serial = bytes(serial)[:8].ljust(8, b"\x00")
         self.version = version
         self.channel = channel
+        self.distortion = distortion
+        self._correction_cache = None
 
         self.devices = {}
         self.board = BoardState()
@@ -259,6 +276,7 @@ class GalvoSimulator:
             f"jumps={len(self.burns) - len(marks) - len(dwells)} marks={len(marks)} dwells={len(dwells)}",
             f"burn time={self.burn_time_us() / 1000.0:.3f} ms, job time={self.time_us / 1000.0:.3f} ms",
             f"max power={'unset' if max_power is None else f'{max_power:.1f}%'}",
+            f"correction table={'on' if self.correction_table() is not None else 'off'}",
         ]
         if self.unknown:
             lines.append(f"unknown commands={len(self.unknown)}")
@@ -461,10 +479,12 @@ class GalvoSimulator:
         elif cmd == c.WriteCorTable:
             b.correction_table_enabled = bool(v1)
             b.correction_lines = []
+            self._correction_cache = None
         elif cmd == c.WriteCorLine:
             if v3 == 0:
                 b.correction_lines = []
             b.correction_lines.append((v1, v2))
+            self._correction_cache = None
         elif cmd == c.GotoXY:
             self._move("jump", v1, v2, speed=None, laser=False)
         return self._words(0, 0, 0, status)
@@ -513,6 +533,50 @@ class GalvoSimulator:
             return None
         return base / period
 
+    def correction_table(self):
+        """The uploaded correction table as signed (dx, dy), or None when none is active."""
+        from meerk40t.balormk import corfile
+
+        b = self.board
+        if not b.correction_table_enabled or len(b.correction_lines) != corfile.CELLS:
+            return None
+        if self._correction_cache is None:
+            self._correction_cache = corfile.decode_table(b.correction_lines)
+        return self._correction_cache
+
+    def mirror_position(self, x, y) -> Tuple[float, float]:
+        """Where the board drives the mirrors for commanded (x, y): the correction table applied."""
+        from meerk40t.balormk import corfile
+
+        table = self.correction_table()
+        if table is None:
+            return float(x), float(y)
+        return corfile.correct(table, x, y)
+
+    def physical(self, x, y) -> Tuple[float, float]:
+        """Where commanded (x, y) lands on the work surface, mm from the field centre."""
+        mx, my = self.mirror_position(x, y)
+        if self.distortion is not None:
+            return self.distortion.physical(mx, my)
+        scale = self.lens_size_mm / GALVO_FULL
+        return (mx - 0x8000) * scale, (my - 0x8000) * scale
+
+    def measure(self, x0, y0, x1, y1, tolerance=1.5) -> float:
+        """
+        Length in mm of the burned mark commanded from (x0, y0) to (x1, y1) (either direction), as a caliper
+        would measure it on the work surface. Raises LookupError if no such mark was burned.
+        """
+
+        def near(ax, ay, bx, by):
+            return abs(ax - bx) <= tolerance and abs(ay - by) <= tolerance
+
+        for b in self.marks():
+            if (near(b.x0, b.y0, x0, y0) and near(b.x1, b.y1, x1, y1)) or (
+                near(b.x0, b.y0, x1, y1) and near(b.x1, b.y1, x0, y0)
+            ):
+                return b.physical_length
+        raise LookupError(f"no mark burned from ({x0}, {y0}) to ({x1}, {y1})")
+
     def _move(self, kind, x, y, speed, laser, list_index=0):
         distance = math.hypot(x - self.x, y - self.y)
         if speed is None:
@@ -537,6 +601,8 @@ class GalvoSimulator:
                 frequency=self._frequency_khz(),
                 ports=self.board.ports,
                 list_index=list_index,
+                p0=self.physical(self.x, self.y),
+                p1=self.physical(x, y),
             )
         )
         if duration != math.inf:
@@ -578,6 +644,8 @@ class GalvoSimulator:
                         frequency=self._frequency_khz(),
                         ports=self.board.ports,
                         list_index=list_index,
+                        p0=self.physical(self.x, self.y),
+                        p1=self.physical(self.x, self.y),
                     )
                 )
                 self.time_us += duration

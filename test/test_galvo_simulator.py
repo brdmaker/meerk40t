@@ -317,3 +317,150 @@ class TestGalvoSimulatorWithDriver(unittest.TestCase):
         sim = self.run_driver(source="co2", script=script)
         self.assertEqual(len(sim.marks()), 2)
         sim.assert_safe(max_power=50)
+
+
+class TestCorrectionFiles(unittest.TestCase):
+    """corfile.py: reading, writing and applying correction tables, and fitting a distortion model."""
+
+    DISTORTION = dict(sx=1.02, sy=0.985, bx=0.03, by=-0.02, tx=0.01, ty=-0.008)
+
+    def lens(self, lens_mm=110.0):
+        from meerk40t.balormk import corfile
+
+        return corfile.Distortion(
+            lens_mm, center=corfile.PATTERN_CENTER, **self.DISTORTION
+        )
+
+    def test_encode_decode_values(self):
+        from meerk40t.balormk import corfile
+
+        for v in (0, 1, -1, 1234, -1234, 0x7FFF, -0x7FFF):
+            self.assertEqual(corfile.decode_value(corfile.encode_value(v)), v)
+        self.assertEqual(corfile.encode_value(-5), 0x8005)
+
+    def test_write_then_read_both_readers_agree(self):
+        """A written file reads back the same, also through the controller's own reader."""
+        import os
+        import tempfile
+
+        from meerk40t.balormk import corfile
+
+        table = [((i % 97) - 48, (i % 31) - 15) for i in range(corfile.CELLS)]
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "t.cor")
+            corfile.write_cor(path, table, 65536 / 110.0)
+            self.assertEqual(os.path.getsize(path), corfile.FLOAT_FILE_SIZE)
+            cor = corfile.read_cor(path)
+            self.assertEqual(cor.kind, "float")
+            self.assertEqual(cor.table, table)
+            self.assertAlmostEqual(cor.lens_size_mm, 110.0)
+            reader = c.GalvoController.__new__(c.GalvoController)
+            words = reader._read_correction_file(path)
+            self.assertEqual(words, corfile.encode_table(table))
+            self.assertAlmostEqual(
+                c.GalvoController.get_scale_from_correction_file(path), 65536 / 110.0
+            )
+
+    def test_int_format_and_invalid_files(self):
+        from meerk40t.balormk import corfile
+
+        data = b"\x00" * corfile.LABEL_SIZE + b"\x00" * 6 + struct.pack("<d", 500.0)
+        data += struct.pack(f"<{corfile.CELLS * 2}i", *([3, -4] * corfile.CELLS))
+        cor = corfile.parse_cor(data)
+        self.assertEqual((cor.kind, cor.scale, cor.table[0]), ("int", 500.0, (3, -4)))
+        with self.assertRaises(corfile.CorFileError):
+            corfile.parse_cor(b"Testing...")
+        with self.assertRaises(corfile.CorFileError):
+            corfile.parse_cor(corfile.cor_bytes(corfile.blank_table(), 600.0)[:-8])
+
+    def test_correct_interpolates_between_grid_points(self):
+        from meerk40t.balormk import corfile
+
+        table = corfile.blank_table()
+        table = list(table)
+        table[corfile._index(1, 1)] = (100, -40)
+        self.assertEqual(corfile.correct(table, 1024, 1024), (1124, 984))
+        self.assertEqual(corfile.correct(table, 512, 1024), (512 + 50, 1024 - 20))
+        self.assertEqual(corfile.correct(table, 3000, 3000), (3000, 3000))
+
+    def test_fit_recovers_distortion(self):
+        from meerk40t.balormk import corfile
+
+        true = self.lens()
+        model = corfile.fit_distortion(corfile.predicted_distances(true), 110.0)
+        for got, want in zip(model.params(), true.params()):
+            self.assertAlmostEqual(got, want, places=5)
+
+    def test_generated_table_cancels_distortion(self):
+        from meerk40t.balormk import corfile
+
+        true = self.lens()
+        table = corfile.generate_table(
+            corfile.fit_distortion(corfile.predicted_distances(true), 110.0)
+        )
+        per_mm = 65536 / 110.0
+        for gx in range(4000, 62000, 3000):
+            for gy in range(4000, 62000, 3000):
+                px, py = true.physical(*corfile.correct(table, gx, gy))
+                self.assertAlmostEqual(
+                    px, (gx - corfile.PATTERN_CENTER) / per_mm, delta=0.005
+                )
+                self.assertAlmostEqual(
+                    py, (gy - corfile.PATTERN_CENTER) / per_mm, delta=0.005
+                )
+
+    def test_calibration_without_ezcad_end_to_end(self):
+        """
+        On a simulated distorted lens: burn the calibration pattern with the real driver, measure it, set cf_1..cf_12,
+        run cor_generate --use, reconnect (the table is uploaded) and burn again. The corrected burn must be true.
+        """
+        import os
+        import tempfile
+
+        from meerk40t.balormk import corfile
+        from meerk40t.balormk.driver import BalorDriver
+        from meerk40t.core.geomstr import Geomstr
+
+        def pattern():
+            g = Geomstr()
+            for (x0, y0), (x1, y1) in corfile.pattern_points():
+                g.line(complex(x0, y0), complex(x1, y1), settings=0)
+            g.settings(0, {"power": 200, "speed": 1000})
+            return g
+
+        def measure(sim):
+            return [
+                sim.measure(x0, y0, x1, y1)
+                for (x0, y0), (x1, y1) in corfile.pattern_points()
+            ]
+
+        sim = GalvoSimulator(lens_size_mm=110.0, distortion=self.lens())
+        kernel = bootstrap.bootstrap()
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "cal.cor")
+            try:
+                kernel.console("service device start -i balor 0\n")
+                service = kernel.device
+                service.lens_size = "110mm"
+                driver = BalorDriver(service, connection_factory=lambda log, dev: sim)
+                driver.geometry(pattern())
+                before = measure(sim)
+                for i, value in enumerate(before, start=1):
+                    setattr(service, f"cf_{i}", value)
+                kernel.console(f"cor_generate --use {path}\n")
+                self.assertTrue(os.path.exists(path))
+                self.assertTrue(service.corfile_enabled)
+                driver.connection.disconnect()
+                sim.clear()
+                driver.geometry(pattern())
+                after = measure(sim)
+            finally:
+                kernel()
+        self.assertIsNotNone(sim.correction_table())
+        ideal = corfile.predicted_distances(
+            corfile.Distortion(110.0, center=corfile.PATTERN_CENTER)
+        )
+        worst_before = max(abs(a - b) for a, b in zip(before, ideal))
+        worst_after = max(abs(a - b) for a, b in zip(after, ideal))
+        self.assertGreater(worst_before, 1.0)
+        self.assertLess(worst_after, 0.02)

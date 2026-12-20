@@ -40,6 +40,7 @@ The BalorMK module provides comprehensive support for JCZ Technologies galvo las
 - **`usb_connection.py`** - USB communication layer using pyusb
 - **`mock_connection.py`** - Mock interface that prints the packets it receives
 - **`simulator.py`** - Simulated LMC board that runs jobs and records a burn log (see below)
+- **`corfile.py`** - Correction (.cor) files: read, write, apply, and calibration without EZCAD (see below)
 - **`livelightjob.py`** - Real-time light operations and preview
 - **`clone_loader.py`** - Device configuration loading utilities
 
@@ -208,6 +209,30 @@ driver = BalorDriver(service, connection_factory=lambda log, dev: sim)
 driver.pulse(50, power=200)
 sim.assert_safe(max_power=20)
 ```
+
+## Field Calibration Without EZCAD
+
+The board corrects lens distortion with a 65 x 65 table of (dx, dy) offsets, uploaded on connect from the
+`corfile` setting. `corfile.py` can make that file from MeerK40t's own calibration burn:
+
+1. Open the corfile screen and burn the calibration pattern (a square with centre lines, 80% of the field by
+   default).
+2. Measure the 12 half edges and centre lines in mm and enter them as cf_1 .. cf_12 (Correction-Values).
+3. Export from the corfile screen, or on the console: `cor_generate --use my.cor` (`-s` for a pattern size
+   other than the default 0x6666 galvo units).
+4. Reconnect: the table is uploaded. Burn the pattern again and check.
+
+`cor_generate` fits a model of the field (scale per axis, pincushion/barrel bow per axis, trapezoid) to the 12
+lengths and writes the table that cancels it for the current lens size, in the float `LMC1COR_1.0` format.
+Distances alone cannot show a shift or rotation of the whole field.
+
+Assumptions still to confirm on a real board (see the `corfile.py` docstring): grid spacing of 1024 galvo units,
+row-by-row file order (`OUTER_AXIS`), offsets added to the commanded position with bilinear interpolation. It is
+also not verified that EZCAD opens the files written here (only the scale is filled in their header).
+
+The simulator applies the uploaded table and can model a distorted lens (`GalvoSimulator(distortion=...)`), so
+the whole loop is tested in `test/test_galvo_simulator.py` (`test_calibration_without_ezcad_end_to_end`): on a
+simulated lens that is off by up to 2.7 mm, the generated file brings every pattern length within 0.002 mm.
 
 ## GUI Integration
 

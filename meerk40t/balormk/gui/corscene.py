@@ -557,7 +557,7 @@ class CorFileWidget(Widget):
         filetype = "*.cor"
         with wx.FileDialog(
             root.gui,
-            _("Export Corfile") + ": Doesn't currently export",
+            _("Export Corfile"),
             wildcard=filetype,
             style=wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT,
         ) as fileDialog:
@@ -566,9 +566,10 @@ class CorFileWidget(Widget):
             pathname = fileDialog.GetPath()
             if not pathname.lower().endswith(".cor"):
                 pathname += ".cor"
-
-        with open(pathname, "wb") as f:
-            f.write(b"Testing...")
+        # Same as the console: fit the measured cf_1 .. cf_12 and write the file.
+        self.scene.context.device(
+            f'cor_generate -s {int(self.geometry_size)} "{pathname}"\n'
+        )
 
     def geometry_size_increase(self):
         self.geometry_size += 100

@@ -420,6 +420,74 @@ def plugin(service, lifecycle):
             for line in sim.summary().split("\n"):
                 channel(line)
 
+    @service.console_option(
+        "size",
+        "s",
+        type=int,
+        default=0x6666,
+        help=_("half size of the calibration pattern in galvo units"),
+    )
+    @service.console_option(
+        "use",
+        "u",
+        type=bool,
+        action="store_true",
+        help=_("make the new file the active correction file"),
+    )
+    @service.console_argument("filename", type=str, help=_("correction file to write"))
+    @service.console_command(
+        "cor_generate",
+        help="cor_generate <filename> : "
+        + _("Make a correction file from the measured calibration burn"),
+    )
+    def cor_generate(
+        command, channel, _, filename=None, size=0x6666, use=False, **kwargs
+    ):
+        """
+        Burn the calibration pattern, measure its 12 half edges and centre lines in mm and enter them
+        as cf_1 .. cf_12 (Correction-Values). This fits a distortion model (scale, bow, trapezoid) to
+        those lengths and writes a correction file (LMC1COR_1.0 format) that cancels it for the current
+        lens size. --use makes it the active correction file; it is uploaded on the next connect.
+        """
+        from meerk40t.balormk import corfile
+        from meerk40t.core.units import Length
+
+        if filename is None:
+            raise CommandSyntaxError
+        try:
+            measured = [float(getattr(service, f"cf_{i}")) for i in range(1, 13)]
+            lens_mm = Length(service.lens_size).mm
+            model, table, scale = corfile.calibrate(measured, lens_mm, half=size)
+        except (ValueError, TypeError, AttributeError) as e:
+            channel(_("Cannot make a correction file: {error}").format(error=str(e)))
+            return
+        predicted = corfile.predicted_distances(model, half=size)
+        worst = max(abs(a - b) for a, b in zip(predicted, measured))
+        channel(
+            _(
+                "Fitted: scale {sx:.4f} x {sy:.4f}, bow {bx:+.4f} / {by:+.4f}, trapezoid {tx:+.4f} / {ty:+.4f}"
+            ).format(
+                sx=model.sx,
+                sy=model.sy,
+                bx=model.bx,
+                by=model.by,
+                tx=model.tx,
+                ty=model.ty,
+            )
+        )
+        channel(_("Largest fit residual: {worst:.3f} mm").format(worst=worst))
+        try:
+            corfile.write_cor(filename, table, scale)
+        except OSError:
+            channel(_("Could not save: {filename}").format(filename=filename))
+            return
+        channel(_("Correction file written: {filename}").format(filename=filename))
+        if use:
+            service.corfile = filename
+            service.corfile_enabled = True
+            service.spooler.command("disconnect", priority=1)
+            channel(_("Correction file is active; it is uploaded on the next connect."))
+
     ########################
     # PROJECT IO COMMANDS
     ########################
