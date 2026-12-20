@@ -41,6 +41,7 @@ The BalorMK module provides comprehensive support for JCZ Technologies galvo las
 - **`mock_connection.py`** - Mock interface that prints the packets it receives
 - **`simulator.py`** - Simulated LMC board that runs jobs and records a burn log (see below)
 - **`corfile.py`** - Correction (.cor) files: read, write, apply, and calibration without EZCAD (see below)
+- **`cell.py`** - Mark-cell interface for an outside vision runner (see below)
 - **`livelightjob.py`** - Real-time light operations and preview
 - **`clone_loader.py`** - Device configuration loading utilities
 
@@ -233,6 +234,25 @@ also not verified that EZCAD opens the files written here (only the scale is fil
 The simulator applies the uploaded table and can model a distorted lens (`GalvoSimulator(distortion=...)`), so
 the whole loop is tested in `test/test_galvo_simulator.py` (`test_calibration_without_ezcad_end_to_end`): on a
 simulated lens that is off by up to 2.7 mm, the generated file brings every pattern length within 0.002 mm.
+
+## Mark-Cell Interface (vision runner)
+
+`cell.py` lets an outside program run a stop-and-mark cell: it finds each part with a camera, switches the belt,
+and tells MeerK40t where the part is. `cellserver start` listens on **127.0.0.1 only** (port 2082, `--port`),
+newline-delimited JSON, one reply per request. Set the device setting `cell_token` to require `"token"` in every
+request.
+
+| Request | Does |
+|---|---|
+| `{"cmd":"hello"}` | protocol version, device, belt state |
+| `{"cmd":"teach","x":40,"y":30,"angle":0}` | the design as it is now sits on a part at this pose (mm, degrees, scene coordinates) |
+| `{"cmd":"place","x":61.2,"y":48.9,"angle":12.5}` | moves the design onto a part at this pose; absolute (relative to teach), so nothing drifts |
+| `{"cmd":"run","wait":true,"timeout":60}` | plans and marks; refused while the belt is on; replies when done (`time_s`) |
+| `{"cmd":"io","belt":true}` | switches the belt output: board bit `cell_belt_bit` (default 4 = Out4), `cell_belt_active_low` inverts |
+| `{"cmd":"status"}` | idle or running, belt, taught and placed poses |
+| `{"cmd":"abort"}` | belt off first, then estop |
+
+Tests: `test/test_galvo_cell.py`, on the simulated LMC board.
 
 ## GUI Integration
 

@@ -7,10 +7,10 @@ This registers the relevant files for using an LMC Galvo Device.
 
 def plugin(kernel, lifecycle):
     if lifecycle == "plugins":
-        from meerk40t.balormk import galvo_commands
+        from meerk40t.balormk import cell, galvo_commands
         from meerk40t.balormk.gui import gui
 
-        return [gui.plugin, galvo_commands.plugin]
+        return [gui.plugin, galvo_commands.plugin, cell.plugin]
     elif lifecycle == "invalidate":
         try:
             import usb.core  # pylint: disable=unused-import
