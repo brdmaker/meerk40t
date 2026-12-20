@@ -820,7 +820,8 @@ class BalorDriver:
         con.frequency(self.service.default_frequency)
         if power is None:
             power = self.service.default_power
-        con.power(power)
+        # power is out of 1000 (like settings["power"]); the controller takes percent.
+        con.power(float(power) / 10.0)
         if self.service.pulse_width_enabled:
             con.list_fiber_ylpm_pulse_width(self.service.default_pulse_width)
         dwell_time = pulse_time * 100  # Dwell time in ms units in 10 us

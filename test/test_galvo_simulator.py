@@ -292,13 +292,23 @@ class TestGalvoSimulatorWithDriver(unittest.TestCase):
         finally:
             kernel()
 
-    @unittest.expectedFailure
     def test_pulse_uses_requested_power_issue_1(self):
         """Issue #1: pulse with power 200 (20%) must not fire at 100%."""
         sim = self.run_driver(script=lambda kernel, driver: driver.pulse(50, power=200))
         self.assertEqual(len(sim.dwells()), 1)
         self.assertAlmostEqual(sim.dwells()[0].duration, 50000.0)
         sim.assert_safe(max_power=20)
+        self.assertAlmostEqual(sim.dwells()[0].power, 20.0, delta=0.1)
+
+    def test_pulse_default_power_issue_1(self):
+        """Issue #1: a bare dwell or pulse uses default_power (out of 1000), not 100%."""
+
+        def script(kernel, driver):
+            driver.service.default_power = 300.0
+            driver.dwell(10)
+
+        sim = self.run_driver(script=script)
+        self.assertAlmostEqual(sim.dwells()[0].power, 30.0, delta=0.1)
 
     @unittest.expectedFailure
     def test_co2_frequency_change_keeps_power_issue_2(self):
