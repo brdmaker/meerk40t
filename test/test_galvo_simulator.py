@@ -477,3 +477,34 @@ class TestCorrectionFiles(unittest.TestCase):
         worst_after = max(abs(a - b) for a, b in zip(after, ideal))
         self.assertGreater(worst_before, 1.0)
         self.assertLess(worst_after, 0.02)
+
+
+class TestGalvoGreyscalePower(unittest.TestCase):
+    def test_grey_pixels_after_cut_boundary_issue_3(self):
+        """
+        Issue #3: set_settings() at the start of each cut resets the board to the op's full power, so the first grey
+        pixels of the next cut must set the scaled power again even when their grey level equals the last one.
+        """
+        from meerk40t.balormk.driver import BalorDriver
+        from meerk40t.core.cutcode.plotcut import PlotCut
+
+        def cut(y):
+            p = PlotCut(settings={"power": 600, "speed": 100})
+            for i in range(5):
+                p.plot_append(0x7000 + i * 200, y, 0.5)
+            return p
+
+        sim = GalvoSimulator()
+        kernel = bootstrap.bootstrap()
+        try:
+            kernel.console("service device start -i balor 0\n")
+            driver = BalorDriver(kernel.device, connection_factory=lambda log, dev: sim)
+            driver.plot(cut(0x7000))
+            driver.plot(cut(0x7400))
+            driver.plot_start()
+        finally:
+            kernel()
+        marks = sim.marks()
+        self.assertGreater(len(marks), 2)
+        for m in marks:
+            self.assertAlmostEqual(m.power, 30.0, delta=0.1)

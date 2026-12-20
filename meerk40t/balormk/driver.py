@@ -410,6 +410,8 @@ class BalorDriver:
                 except KeyError:
                     self.value_penbox = None
             con.set_settings(settings)
+            # set_settings resets the board to the op's full power: scaled pixel power must be sent again.
+            last_on = None
             # LOOP CHECKS
             if self._abort_mission():
                 return
@@ -560,6 +562,8 @@ class BalorDriver:
                                 except KeyError:
                                     self.value_penbox = None
                             con.set_settings(settings)
+                            # Back at full op power: the next pixel must set its scaled power again.
+                            last_on = None
                         elif on & (
                             PLOT_RAPID | PLOT_JOG
                         ):  # Plot planner requests position change.
