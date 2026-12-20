@@ -275,6 +275,52 @@ class TestGalvoSimulatorWithDriver(unittest.TestCase):
         sim = self.run_driver(script=script)
         self.assertEqual(sim.board.fpk_param2, (11, 22, 33, 44))
 
+    def test_bad_correction_file_falls_back_to_blank_issue_5(self):
+        """Issue #5: a truncated or bogus .cor must not break the connection; the board gets no correction."""
+        import os
+        import tempfile
+
+        from meerk40t.balormk import corfile
+
+        good = corfile.cor_bytes([(10, -10)] * corfile.CELLS, 65536 / 110.0)
+        for name, data in (("truncated", good[:-100]), ("bogus", b"Testing...")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, "bad.cor")
+                with open(path, "wb") as f:
+                    f.write(data)
+                logged = []
+
+                def script(kernel, driver):
+                    service = driver.service
+                    service.corfile = path
+                    service.corfile_enabled = True
+                    kernel.channel(f"{service.safe_label}/usb").watch(logged.append)
+                    driver.connection.connect_if_needed()
+
+                sim = self.run_driver(script=script)
+                self.assertTrue(sim.is_open(0))
+                self.assertFalse(sim.board.correction_table_enabled)
+                self.assertTrue(any("not used" in str(m) for m in logged), logged)
+
+    def test_good_correction_file_is_uploaded(self):
+        import os
+        import tempfile
+
+        from meerk40t.balormk import corfile
+
+        table = [((i % 50) - 25, 7) for i in range(corfile.CELLS)]
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "good.cor")
+            corfile.write_cor(path, table, 65536 / 110.0)
+
+            def script(kernel, driver):
+                driver.service.corfile = path
+                driver.service.corfile_enabled = True
+                driver.connection.connect_if_needed()
+
+            sim = self.run_driver(script=script)
+        self.assertEqual(sim.correction_table(), table)
+
     def test_rect_cut_burns_a_closed_square(self):
         from meerk40t.core.laserjob import LaserJob
 

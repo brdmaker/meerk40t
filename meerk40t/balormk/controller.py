@@ -1087,79 +1087,37 @@ class GalvoController:
             self.write_blank_correct_file()
             self.usb_log("Correction file set to blank.")
             return
+        from meerk40t.balormk.corfile import CorFileError
+
         try:
             table = self._read_correction_file(filename)
-            self._write_correction_table(table)
-            self.usb_log("Correction File Sent")
-        except OSError:
+        except (OSError, CorFileError) as e:
             self.write_blank_correct_file()
-            self.usb_log("Correction file set to blank.")
+            self.usb_log(
+                f"Correction file {filename} not used ({e}); correction set to blank."
+            )
             return
+        self._write_correction_table(table)
+        self.usb_log("Correction File Sent")
 
     @staticmethod
     def get_scale_from_correction_file(filename):
-        with open(filename, "rb") as f:
-            label = f.read(0x16)
-            try:
-                decoded_label = label.decode("utf-16")
-            except UnicodeDecodeError:
-                decoded_label = label.decode("utf-8", errors="ignore")
-            if decoded_label == "LMC1COR_1.0":
-                unk = f.read(2)
-                return struct.unpack("63d", f.read(0x1F8))[43]
-            else:
-                unk = f.read(6)
-                return struct.unpack("d", f.read(8))[0]
+        """Galvo units per mm from the file's header. Raises OSError or corfile.CorFileError."""
+        from meerk40t.balormk.corfile import read_cor
+
+        return read_cor(filename).scale
 
     def write_blank_correct_file(self):
         self.write_cor_table(False)
 
-    def _read_float_correction_file(self, f):
-        """
-        Read table for cor files marked: LMC1COR_1.0
-        @param f:
-        @return:
-        """
-        table = []
-        for j in range(65):
-            for k in range(65):
-                dx = int(round(struct.unpack("d", f.read(8))[0]))
-                dx = dx if dx >= 0 else -dx + 0x8000
-                dy = int(round(struct.unpack("d", f.read(8))[0]))
-                dy = dy if dy >= 0 else -dy + 0x8000
-                table.append([dx & 0xFFFF, dy & 0xFFFF])
-        return table
-
-    def _read_int_correction_file(self, f):
-        table = []
-        for j in range(65):
-            for k in range(65):
-                dx = int.from_bytes(f.read(4), "little", signed=True)
-                dx = dx if dx >= 0 else -dx + 0x8000
-                dy = int.from_bytes(f.read(4), "little", signed=True)
-                dy = dy if dy >= 0 else -dy + 0x8000
-                table.append([dx & 0xFFFF, dy & 0xFFFF])
-        return table
-
     def _read_correction_file(self, filename):
         """
-        Reads a standard .cor file and builds a table from that.
-
-        @param filename:
-        @return:
+        Reads and validates a .cor file (either format) and returns the table as the words sent to the board.
+        Raises OSError if it cannot be read, corfile.CorFileError if it is not a valid correction file.
         """
-        with open(filename, "rb") as f:
-            label = f.read(0x16)
-            try:
-                decoded_label = label.decode("utf-16")
-            except UnicodeDecodeError:
-                decoded_label = label.decode("utf-8", errors="ignore")
-            if decoded_label == "LMC1COR_1.0":
-                header = f.read(0x1FA)
-                return self._read_float_correction_file(f)
-            else:
-                header = f.read(0xE)
-                return self._read_int_correction_file(f)
+        from meerk40t.balormk.corfile import encode_table, read_cor
+
+        return encode_table(read_cor(filename).table)
 
     def _write_correction_table(self, table):
         assert len(table) == 65 * 65

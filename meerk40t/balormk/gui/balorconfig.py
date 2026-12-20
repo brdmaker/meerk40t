@@ -217,7 +217,10 @@ class BalorConfiguration(MWindow):
             return
         try:
             scale = GalvoController.get_scale_from_correction_file(self.context.corfile)
-        except (FileNotFoundError, PermissionError, OSError):
+        except (OSError, ValueError):
+            # Unreadable or not a correction file: keep the lens size.
+            return
+        if not scale:
             return
         self.context.lens_size = f"{65536.0 / scale:.03f}mm"
         self.context.signal("lens_size", self.context.lens_size, self.context)
