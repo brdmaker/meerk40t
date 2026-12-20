@@ -717,7 +717,8 @@ def _stitch_geometries_vectorized(geometries, tolerance):
             candidates = [
                 (abs(lp - other_fp), "append", False, False),
                 (abs(fp - other_lp), "prepend", False, False),
-                (abs(fp - other_fp), "prepend", True, False),
+                # Heads together: reverse this geometry so its old first point is last, then append.
+                (abs(fp - other_fp), "append", True, False),
                 (abs(lp - other_lp), "append", False, True),
             ]
 
@@ -765,6 +766,8 @@ def _stitch_geometries_vectorized(geometries, tolerance):
             stitches_made += 1
         else:
             stitched_geometries.append(geom)
+            # Mark it as placed so the final sweep below does not add it a second time.
+            stitched_indices.add(geom_idx)
 
     # Add any remaining geometries that weren't stitched
     stitched_geometries.extend(

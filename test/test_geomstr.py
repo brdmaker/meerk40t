@@ -1390,3 +1390,68 @@ class TestGeomstr(unittest.TestCase):
         simplified = geometry.simplify(0.1)
         
         self.assertEqual(len(simplified), 4, "Tiny rectangle should be preserved")
+
+
+class TestStitchGeometries(unittest.TestCase):
+    """stitch_geometries above THRESHOLD_STITCH_GEOMETRIES uses the vectorized path (issue #8)."""
+
+    @staticmethod
+    def segments(n, start=0):
+        out = []
+        for i in range(start, start + n):
+            g = Geomstr()
+            g.line(complex(i * 10, 0), complex(i * 10, 5))
+            out.append(g)
+        return out
+
+    @staticmethod
+    def total_length(geoms):
+        total = 0.0
+        for g in geoms:
+            for seg in g.segments[: g.index]:
+                if np.isfinite(seg[0]) and np.isfinite(seg[4]):
+                    total += abs(seg[4] - seg[0])
+        return total
+
+    def test_disjoint_paths_are_not_duplicated(self):
+        from meerk40t.core.geomstr import THRESHOLD_STITCH_GEOMETRIES, stitch_geometries
+
+        geoms = self.segments(THRESHOLD_STITCH_GEOMETRIES + 10)
+        result = stitch_geometries(geoms, 0.1)
+        self.assertEqual(len(result), len(geoms))
+        self.assertAlmostEqual(self.total_length(result), 5.0 * len(geoms))
+
+    def test_first_point_to_first_point_join(self):
+        """Two paths starting 0.5 apart join head to head, with no stray line across the field."""
+        from meerk40t.core.geomstr import THRESHOLD_STITCH_GEOMETRIES, stitch_geometries
+
+        geoms = self.segments(THRESHOLD_STITCH_GEOMETRIES + 8, start=10)
+        # Far away from the vertical test segments (x = 100 .. 670, y = 0 .. 5).
+        a = Geomstr()
+        a.line(complex(0, 1100), complex(100, 1100))
+        b = Geomstr()
+        b.line(complex(0, 1100.5), complex(100, 1000))
+        result = stitch_geometries(geoms + [a, b], 1.0)
+        self.assertEqual(len(result), len(geoms) + 1)
+        # Only the 0.5 gap is added; any other joining line would be far longer.
+        expected = 5.0 * len(geoms) + 100.0 + abs(complex(100, 1000) - complex(0, 1100.5)) + 0.5
+        self.assertAlmostEqual(self.total_length(result), expected, places=6)
+
+    def test_vectorized_matches_small_path(self):
+        """The same join below and above the threshold gives the same geometry count and length."""
+        from meerk40t.core.geomstr import THRESHOLD_STITCH_GEOMETRIES, stitch_geometries
+
+        def build(n):
+            geoms = self.segments(n, start=10)
+            for k in range(3):
+                g = Geomstr()
+                g.line(complex(1000 + k * 10, 0), complex(1000 + (k + 1) * 10, 0))
+                geoms.append(g)
+            return geoms
+
+        small = stitch_geometries(build(5), 0.1)
+        large = stitch_geometries(build(THRESHOLD_STITCH_GEOMETRIES + 5), 0.1)
+        self.assertEqual(len(small) - 5, len(large) - (THRESHOLD_STITCH_GEOMETRIES + 5))
+        self.assertAlmostEqual(
+            self.total_length(large) - 5.0 * (THRESHOLD_STITCH_GEOMETRIES + 5), 30.0
+        )
