@@ -333,11 +333,16 @@ def _huffman_decode_bitarray(file, uncompressed_length):
         huffman_dict[character] = bits
     a = bitarray()
     a.frombytes(file.read())
-    while True:
+    # Trailing padding bits may not form a code: drop them one at a time. More than a few dozen means the data
+    # itself does not decode, and retrying bit by bit would be quadratic in the size of the block.
+    for _ in range(64):
         try:
             return bytearray(a.decode(huffman_dict))
         except ValueError:
+            if len(a) == 0:
+                break
             a = a[:-1]
+    raise ValueError("Compressed vector data does not decode")
 
 
 class Pen:
@@ -1699,47 +1704,43 @@ def parse_object_new(file, objects, enable_resync=True):
     Returns True if an object was successfully parsed, False if we hit the end (type 0)
     or cannot resynchronize after corruption.
     """
-    try:
-        # Read object type marker
-        object_type_bytes = file.read(4)
-        if len(object_type_bytes) != 4:
+    # Resynchronization loops rather than recursing: a damaged file can hold thousands of bad objects in a row,
+    # and one stack frame per bad object would end in RecursionError. Every retry starts further into the stream,
+    # so the loop ends.
+    while True:
+        try:
+            # Read object type marker
+            object_type_bytes = file.read(4)
+            if len(object_type_bytes) != 4:
+                return False
+            object_type = struct.unpack("<i", object_type_bytes)[0]
+        except struct.error:
             return False
-        object_type = struct.unpack("<i", object_type_bytes)[0]
-    except struct.error:
-        return False
-    
-    # Type 0 is the terminator
-    if object_type == 0:
-        return False
-    
-    # Look up the object class
-    ez_class = object_map.get(object_type)
-    if ez_class is None:
-        # Unknown object type
-        if enable_resync:
-            # Try to resynchronize with the next valid marker
-            current_pos = file.tell() - 4  # Back up to start of unknown type
-            if _find_next_object_marker(file, current_pos):
-                # Found next marker - recurse to parse it
-                return parse_object_new(file, objects, enable_resync=True)
-        # Resync disabled or failed - stop parsing
-        return False
-    
-    try:
-        # Create the object - this will handle all parsing via __init__
-        obj = ez_class(file)
-        objects.append(obj)
-        return True
-    except Exception:
-        # If object parsing fails, we've hit corruption
-        if enable_resync:
-            # Try to resynchronize with the object stream
-            current_pos = file.tell()
-            if _find_next_object_marker(file, current_pos):
-                # Found next marker - recurse to parse it
-                return parse_object_new(file, objects, enable_resync=True)
-        # Resync disabled or failed - stop parsing
-        return False
+
+        # Type 0 is the terminator
+        if object_type == 0:
+            return False
+
+        # Look up the object class
+        ez_class = object_map.get(object_type)
+        if ez_class is None:
+            # Unknown object type: try to resynchronize with the next valid marker
+            if enable_resync and _find_next_object_marker(file, file.tell() - 4):
+                continue
+            # Resync disabled or failed - stop parsing
+            return False
+
+        try:
+            # Create the object - this will handle all parsing via __init__
+            obj = ez_class(file)
+            objects.append(obj)
+            return True
+        except Exception:
+            # If object parsing fails, we've hit corruption: try to resynchronize with the object stream
+            if enable_resync and _find_next_object_marker(file, file.tell()):
+                continue
+            # Resync disabled or failed - stop parsing
+            return False
 
 
 def parse_object(file, objects, enable_resync=True):
@@ -1764,7 +1765,7 @@ class EZDLoader:
         try:
             with open(pathname, "br") as file:
                 ezfile = EZCFile(file)
-        except (IOError, IndexError) as e:
+        except (IOError, IndexError, ValueError, RecursionError) as e:
             raise BadFileError(str(e)) from e
         except struct.error:
             raise BadFileError(
