@@ -965,8 +965,8 @@ class GalvoController:
         """
         if self._power == power:
             return
+        requested = power
         power = max(0, min(100, power))  # make sure it is in 0-100 range
-        self._power = power
         if self.source == "co2":
             if self._frequency is None or self._frequency == 0:
                 self.frequency(self.service.default_frequency)
@@ -981,11 +981,18 @@ class GalvoController:
             power_ratio = int(round(200 * uv_power / self._frequency))
             # print (f"Power ratio for UV: {power_ratio}   (from power {power} and frequency {self._frequency}) -> calculated {uv_power}")
             self.list_mark_power_ratio(power_ratio)
+        # Set last: frequency() above may have cleared it.
+        self._power = requested
 
     def frequency(self, frequency):
         if self._frequency == frequency:
             return
         self._frequency = frequency
+        if self.source in ("co2", "uv"):
+            # The power ratio and the first pulse killer sent for these sources are computed from the frequency:
+            # make power() and fpk() send them again for the new frequency.
+            self._power = None
+            self._fpk = None
         if self.source == "fiber":
             self.list_qswitch_period(self._convert_frequency(frequency, base=20000.0))
         elif self.source == "co2":

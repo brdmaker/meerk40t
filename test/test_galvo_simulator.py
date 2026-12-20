@@ -310,7 +310,6 @@ class TestGalvoSimulatorWithDriver(unittest.TestCase):
         sim = self.run_driver(script=script)
         self.assertAlmostEqual(sim.dwells()[0].power, 30.0, delta=0.1)
 
-    @unittest.expectedFailure
     def test_co2_frequency_change_keeps_power_issue_2(self):
         """Issue #2: 50% at 20 kHz, then 50% at 40 kHz, must stay at 50%."""
 
@@ -327,6 +326,10 @@ class TestGalvoSimulatorWithDriver(unittest.TestCase):
         sim = self.run_driver(source="co2", script=script)
         self.assertEqual(len(sim.marks()), 2)
         sim.assert_safe(max_power=50)
+        for mark in sim.marks():
+            self.assertAlmostEqual(mark.power, 50.0, delta=0.5)
+        # The first pulse killer (2000 / kHz) followed the frequency too.
+        self.assertEqual(sim.list_state.co2_fpk, (50, 50))
 
 
 class TestCorrectionFiles(unittest.TestCase):
